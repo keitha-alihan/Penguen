@@ -162,6 +162,7 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
 
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         isRunning = true
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         density = resources.displayMetrics.density
@@ -217,12 +218,16 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
             registerReceiver(screenReceiver, filter)
         }
 
-        tts = TextToSpeech(this, this)
+        try {
+            tts = TextToSpeech(this, this)
+        } catch (t: Throwable) {
+            CrashLog.soft(this, t, "ses motoru")
+        }
         chatterTimer = rand(90f, 200f)
 
         startLoop()
         handler.postDelayed({
-            say("Merhaba ${userName()}! Ben Nova 🦊 Benimle konuşmak için bana dokun.")
+            if (isRunning) say("Merhaba ${userName()}! Ben Nova 🦊 Benimle konuşmak için bana dokun.")
         }, 1800)
     }
 
@@ -305,12 +310,18 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
             } else {
                 startForeground(1, n)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            CrashLog.soft(this, e, "ön plan (mikrofonlu)")
             // Mikrofon türü reddedilirse (ör. arka plandan yeniden başlatma) mikrofonsuz devam
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(1, n)
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                } else {
+                    startForeground(1, n)
+                }
+            } catch (e2: Exception) {
+                CrashLog.write(this, e2, "ön plan (mikrofonsuz)")
+                throw e2
             }
         }
     }
@@ -342,7 +353,11 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
             val dt = if (lastFrame == 0L) 0.016f
             else ((frameTimeNanos - lastFrame) / 1_000_000_000f).coerceIn(0f, 0.05f)
             lastFrame = frameTimeNanos
-            step(dt)
+            try {
+                step(dt)
+            } catch (t: Throwable) {
+                CrashLog.soft(this@NovaService, t, "kare döngüsü")
+            }
             choreographer.postFrameCallback(this)
         }
     }
@@ -387,10 +402,17 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         bubble.text = text
         bubble.visibility = View.VISIBLE
         bubbleTimer = max(3f, text.length * 0.075f + 1.8f)
+        var spoke = false
         if (speak && ttsReady) {
-            val clean = text.replace(Regex("[^\\p{L}\\p{N}\\s.,!?'\"():-]"), "")
-            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "nova" + SystemClock.uptimeMillis())
-        } else {
+            try {
+                val clean = text.filter { it.isLetterOrDigit() || it.isWhitespace() || it in ".,!?'\"():-" }
+                tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "nova" + SystemClock.uptimeMillis())
+                spoke = true
+            } catch (t: Throwable) {
+                CrashLog.soft(this, t, "konuşma")
+            }
+        }
+        if (!spoke) {
             talkTimer = min(3f, text.length * 0.05f)
         }
     }
@@ -434,6 +456,10 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
     }
 
     override fun onInit(status: Int) {
+        try { initTts(status) } catch (t: Throwable) { CrashLog.soft(this, t, "ses motoru açılış") }
+    }
+
+    private fun initTts(status: Int) {
         if (status != TextToSpeech.SUCCESS) return
         val t = tts ?: return
         val r = t.setLanguage(NovaBrain.TR)

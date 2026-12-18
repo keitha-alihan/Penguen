@@ -2,6 +2,8 @@ package com.alihan.nova
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -22,10 +24,13 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
+    private lateinit var errorBox: LinearLayout
+    private lateinit var errorText: TextView
     private val dp by lazy { resources.displayMetrics.density }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         val pad = (22 * dp).toInt()
         val prefs = getSharedPreferences(NovaService.PREFS, MODE_PRIVATE)
 
@@ -55,6 +60,33 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, pad / 2)
         }
         root.addView(status)
+
+        // Hata kutusu (bir çökme olduysa görünür)
+        errorText = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(170, 30, 30))
+            setTextIsSelectable(true)
+            setBackgroundColor(Color.rgb(255, 228, 228))
+            val p = (10 * dp).toInt()
+            setPadding(p, p, p, p)
+        }
+        errorBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = "⚠️ Nova'da bir hata oldu. Bu kırmızı yazının ekran görüntüsünü at ya da kopyalayıp gönder:"
+                textSize = 14f
+                setTextColor(Color.rgb(170, 30, 30))
+            })
+            addView(errorText)
+            addView(button("Hatayı kopyala") {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm.setPrimaryClip(ClipData.newPlainText("Nova hata", CrashLog.read(this@MainActivity)))
+                Toast.makeText(this@MainActivity, "Kopyalandı, sohbete yapıştırabilirsin", Toast.LENGTH_SHORT).show()
+            })
+            addView(button("Hatayı temizle") { CrashLog.clear(this@MainActivity); updateStatus() })
+            visibility = android.view.View.GONE
+        }
+        root.addView(errorBox)
 
         root.addView(label("Sana nasıl hitap etsin?"))
         root.addView(EditText(this).apply {
@@ -179,5 +211,8 @@ class MainActivity : Activity() {
         status.text = "${mark(overlay)} Ekran izni   ${mark(perms)} Mikrofon/rehber   ${mark(a11yOn())} Yazma\n" +
                 if (NovaService.isRunning) "Nova ekranında 🦊" else "Nova yuvasında"
         status.setTextColor(Color.rgb(70, 110, 70))
+        val err = CrashLog.read(this)
+        errorText.text = err
+        errorBox.visibility = if (err.isBlank()) android.view.View.GONE else android.view.View.VISIBLE
     }
 }

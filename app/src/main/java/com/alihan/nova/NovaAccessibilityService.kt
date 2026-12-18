@@ -44,7 +44,7 @@ class NovaAccessibilityService : AccessibilityService() {
                 }
             }
             null
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -54,7 +54,7 @@ class NovaAccessibilityService : AccessibilityService() {
         return try {
             val node = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             if (node != null && node.isEditable) node else null
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -75,7 +75,7 @@ class NovaAccessibilityService : AccessibilityService() {
             sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, value.length)
             node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
             ok
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
