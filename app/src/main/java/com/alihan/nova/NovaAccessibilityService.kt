@@ -62,7 +62,18 @@ class NovaAccessibilityService : AccessibilityService() {
     /** Kutuda zaten yazılı olan metin (ipucu yazısı hariç) */
     fun existingText(node: AccessibilityNodeInfo): String {
         if (Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) return ""
-        return node.text?.toString() ?: ""
+        val t = node.text?.toString() ?: return ""
+        // Bazı uygulamalar (WhatsApp gibi) gri ipucu yazısını gerçek metin gibi bildiriyor
+        if (Build.VERSION.SDK_INT >= 26) {
+            val hint = node.hintText?.toString()
+            if (!hint.isNullOrBlank() && t.trim() == hint.trim()) return ""
+        }
+        val known = setOf(
+            "mesaj", "mesaj yazın", "mesaj yaz", "bir mesaj yazın", "message", "type a message",
+            "ileti", "metin mesajı", "sohbet", "yorum ekle", "ara"
+        )
+        if (t.trim().lowercase(java.util.Locale("tr", "TR")) in known) return ""
+        return t
     }
 
     fun setText(node: AccessibilityNodeInfo, value: String): Boolean {
