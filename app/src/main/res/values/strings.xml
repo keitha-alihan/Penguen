@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nova</string>
+    <string name="a11y_label">Nova klavye yardımcısı</string>
+    <string name="a11y_desc">Nova\'ya \"şunu yaz\" dediğinde, açık olan mesaj kutusuna senin söylediklerini yazar ve klavyenin nerede olduğunu görüp üstüne zıplar. Mesajları okumaz, göndermez; gönder tuşuna sen basarsın.</string>
+</resources>

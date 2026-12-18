@@ -4,18 +4,31 @@ plugins {
 }
 
 android {
-    namespace = "com.alihan.penguen"
+    namespace = "com.alihan.nova"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.alihan.penguen"
+        applicationId = "com.alihan.nova"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
+    }
+
+    // Sabit imza: her yeni sürüm eskisinin üstüne kurulabilsin
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("nova-debug.keystore")
+            storePassword = "android"
+            keyAlias = "novadebug"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
         }
