@@ -27,7 +27,7 @@ object NovaBrain {
             .trim()
 
     private val callRegex = Regex(
-        "(?U)^(.+?)\\s+(ara|arar mısın|arar misin|arayabilir misin|arayabilir mısın|arasana|arayalım|arayın)(\\s+lütfen)?$"
+        "^(.+?)\\s+(ara|arar mısın|arar misin|arayabilir misin|arayabilir mısın|arasana|arayalım|arayın)(\\s+lütfen)?$"
     )
 
     private val writeKeys = listOf(
@@ -40,7 +40,7 @@ object NovaBrain {
         // --- Yaz ---
         val lower = raw.lowercase(TR)
         for (key in writeKeys) {
-            val m = Regex("(?U)(^|\\s)" + Regex.escape(key) + "(?=\\s|$|[.,!?:])").find(lower) ?: continue
+            val m = Regex("(^|\\s)" + Regex.escape(key) + "(?=\\s|$|[.,!?:])").find(lower) ?: continue
             val kStart = m.range.first + m.value.indexOf(key)
             val kEnd = kStart + key.length
             val after = raw.substring(kEnd).trim().trimStart(':', ',', '-', ' ')
@@ -52,7 +52,7 @@ object NovaBrain {
         val cm = callRegex.find(n)
         if (cm != null) {
             val name = cm.groupValues[1]
-                .replace(Regex("(?U)\\b(lütfen|hemen|bir|şimdi)\\b"), " ")
+                .replace(Regex("\\b(lütfen|hemen|bir|şimdi)\\b"), " ")
                 .replace(Regex("\\s+"), " ").trim()
             if (name.isNotBlank()) return Command.Call(name)
         }
@@ -61,14 +61,14 @@ object NovaBrain {
     }
 
     private fun stripNova(s: String): String =
-        s.replace(Regex("(?U)^(hey |hadi )?nova\\s*"), "").replace(Regex("(?U)\\s*nova$"), "").trim()
+        s.replace(Regex("^(hey |hadi )?nova\\s*"), "").replace(Regex("\\s*nova$"), "").trim()
 
     private fun cleanDictation(s: String): String {
         var t = s.trim()
-        t = t.replace(Regex("(?iU)^(hey\\s+|hadi\\s+)?nova[,\\s]*"), "")
-        t = t.replace(Regex("(?iU)^(şunu|şöyle|bunu)\\s+"), "")
-        t = t.replace(Regex("(?iU)\\s+(şunu|şöyle)$"), "")
-        t = t.replace(Regex("(?iU)[,\\s]*nova$"), "")
+        t = t.replace(Regex("(?i)^(hey\\s+|hadi\\s+)?nova[,\\s]*"), "")
+        t = t.replace(Regex("(?i)^(şunu|şöyle|bunu)\\s+"), "")
+        t = t.replace(Regex("(?i)\\s+(şunu|şöyle)$"), "")
+        t = t.replace(Regex("(?i)[,\\s]*nova$"), "")
         return t.trim().trim(',', ':')
     }
 
