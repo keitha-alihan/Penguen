@@ -797,6 +797,7 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
                 setMood(Mood.SIT, 4f)
                 say("Tamam, bildirimleri okumayı bıraktım 🔕")
             }
+            is Command.Vds -> doVds(cmd.screen)
             is Command.Hush -> {
                 tts?.stop()
                 hideBubble()
@@ -880,6 +881,19 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         }
         Telegram.send(this, "📝 Not: $text") { ok, msg ->
             if (ok) say("Not aldım ve Telegram'a attım ✅") else say("Telegram'a atamadım: $msg")
+        }
+    }
+
+    // =====================================================================
+    // VDS (makina)
+    // =====================================================================
+
+    private fun doVds(screen: Boolean) {
+        setMood(Mood.LISTEN, 999f)
+        say(if (screen) "Makinana bakıyorum... 🖥️" else "Makinanın durumuna bakıyorum... 🖥️", speak = false)
+        Vds.call(this, if (screen) "ekran" else "durum") { ok, msg ->
+            if (ok) { setMood(Mood.HAPPY, 1.5f); fox.heartTimer = 1f } else setMood(Mood.IDLE, 3f)
+            say(msg, speak = true)
         }
     }
 

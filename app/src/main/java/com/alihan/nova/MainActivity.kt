@@ -191,6 +191,18 @@ class MainActivity : Activity() {
         root.addView(check("Yaptıklarımı kaydet (aramalar, notlar)", NovaService.KEY_TG_LOG, true))
         root.addView(check("Bildirim özetlerini de kanala at", NovaService.KEY_NOTIF_TG, false))
 
+        // ---- VDS ----
+        root.addView(label("VDS (makinam)"))
+        root.addView(note("VDS'te nova_vds ajanı çalışınca Telegram kanalına adresi ve anahtarı yazar; buraya kopyala. Sonra \"Nova, makinamda ne var?\" de."))
+        root.addView(small("VDS adresi (ör. 185.12.34.56:8765)"))
+        root.addView(textField(Vds.KEY_HOST, "", "IP:port"))
+        root.addView(small("VDS anahtarı"))
+        root.addView(textField(Vds.KEY_KEY, "", "Anahtar", secret = true))
+        root.addView(button("VDS bağlantısını dene") {
+            toast("Deneniyor...")
+            Vds.call(this, "ping") { ok, msg -> toast(if (ok) "✅ $msg" else "❌ $msg") }
+        })
+
         setContentView(ScrollView(this).apply { addView(root) })
     }
 

@@ -16,6 +16,7 @@ sealed class Command {
     object NotifOn : Command()
     object NotifOff : Command()
     object Hush : Command()
+    data class Vds(val screen: Boolean) : Command()
 }
 
 enum class ChatAction { NONE, SLEEP, DANCE }
@@ -64,6 +65,12 @@ object NovaBrain {
                 else -> Command.NotifRead
             }
         }
+        // --- VDS / makina ---
+        if (listOf("makina", "makine", "vds", "sunucu", "server").any { n.contains(it) }) {
+            val statusOnly = (n.contains("durum") || n.contains("nasıl")) && !n.contains("ekran") && !n.contains("ne var")
+            return Command.Vds(screen = !statusOnly)
+        }
+
         if (n.contains("ne geldi") || n.contains("neler geldi") || n.contains("mesaj var mı") || n.contains("kim yazdı")) {
             return Command.NotifRead
         }
@@ -131,7 +138,7 @@ object NovaBrain {
                     "Temel tilkiye sormuş: Kurnaz mısın? Tilki: Söylersem kurnazlığım kalmaz ki!").random()
             )
             has("neler yapabilirsin", "ne yapabilirsin", "yardım") -> Command.Chat(
-                "Birini arayabilirim (\"Ahmet'i ara\"), mesaj kutusuna yazabilirim (\"şunu yaz: ...\"), gelen bildirimleri okurum (\"ne geldi?\"), not alıp Telegram'a atarım (\"not al: ...\") ve sohbet ederim!"
+                "Birini arayabilirim (\"Ahmet'i ara\"), mesaj kutusuna yazabilirim (\"şunu yaz: ...\"), gelen bildirimleri okurum (\"ne geldi?\"), not alıp Telegram'a atarım (\"not al: ...\"), VDS'ine bakarım (\"makinamda ne var?\") ve sohbet ederim!"
             )
             else -> Command.Chat(
                 listOf("Bunu henüz anlamadım ama öğreniyorum! 🦊",

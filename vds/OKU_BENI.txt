@@ -1,0 +1,21 @@
+NOVA VDS AJANI - KURULUM
+========================
+
+1) Bu klasoru VDS'te bir yere cikar (or. Masaustu\NovaVDS).
+2) VDS'te Python yuklu olmali (python.org). Kurarken "Add Python to PATH" isaretli olsun.
+3) baslat.bat dosyasina SAG TIK -> "Yonetici olarak calistir".
+   - Gerekli paketleri kurar, guvenlik duvarinda 8765 portunu acar.
+   - Ilk seferde Telegram bot anahtarini sorar. Sonra kanala bir mesaj yaz, kanali kendisi bulur.
+   - Izlenecek programi sorar (or. test.py) - durursa kanala haber verir.
+4) Kanalda "VDS ajani calisiyor" mesaji gorunur. Icindeki VDS adresi ve anahtarini
+   Nova uygulamasinda "VDS (makinam)" bolumune yaz, "VDS baglantisini dene"ye bas.
+
+Kanala yazabilecegin komutlar: ekran, durum, izle test.py, izleme, yardim
+
+Bilgisayar acilinca otomatik baslasin:
+   Win+R -> shell:startup -> baslat.bat'in kisayolunu oraya koy.
+
+Not: RDP penceresini kapatinca (baglantiyi kesince) Windows masaustunu cizmeyi
+birakabilir; o zaman ekran goruntusu siyah gelir. Makron calisiyorsa zaten bunu
+cozmussundur; cozulmediyse bana sor.
+Not 2: VDS saglayicinin panelinde ayrica guvenlik duvari varsa 8765/TCP'yi oradan da ac.
