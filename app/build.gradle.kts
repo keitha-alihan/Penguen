@@ -11,8 +11,8 @@ android {
         applicationId = "com.alihan.nova"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
     }
 
     // Sabit imza: her yeni sürüm eskisinin üstüne kurulabilsin
@@ -41,4 +41,13 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    androidResources {
+        noCompress += listOf("mdl", "fst", "int", "conf", "mat", "carpa")
+    }
+}
+
+dependencies {
+    // Telefonun içinde çalışan (internetsiz) "Nova" uyanma sözcüğü tanıyıcı
+    implementation("com.alphacephei:vosk-android:0.3.47@aar")
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
 }

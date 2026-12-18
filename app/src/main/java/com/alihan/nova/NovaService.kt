@@ -21,6 +21,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -67,6 +68,16 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         const val KEY_NAME = "name"
         const val KEY_VOICE = "voice"
         const val KEY_CHATTER = "chatter"
+        const val KEY_WAKE = "wake"
+        const val KEY_NOTIF = "notif"
+        const val KEY_NOTIF_TG = "notif_tg"
+        const val KEY_TG_LOG = "tg_log"
+        const val KEY_QUIET = "quiet"
+        const val KEY_MUTED = "muted"
+
+        @Volatile var instance: NovaService? = null
+        @Volatile var voiceStatus = "bekleniyor"
+        @Volatile var wakeStatus = "bekleniyor"
         private const val CHANNEL = "nova_servis"
 
         private const val GRAVITY = 2600f
@@ -123,6 +134,17 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var cancelledByUs = false
+    private var ttsEngineTried: String? = null
+    private var listenAfterSpeech = false
+    private var pendingChoices: List<ContactMatcher.Contact>? = null
+    private val lastNotifs = ArrayDeque<String>()
+
+    // uyanma sözcüğü
+    private var wake: WakeWord? = null
+    private var audioManager: AudioManager? = null
+    private var screenOn = true
+    private var wasInCall = false
+    private var lastWake = 0L
 
     // sensör
     private var sensorManager: SensorManager? = null
@@ -142,8 +164,17 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
-                Intent.ACTION_SCREEN_OFF -> { stopLoop(); if (listening) stopListening() }
-                Intent.ACTION_SCREEN_ON -> startLoop()
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOn = false
+                    stopLoop()
+                    if (listening) stopListening()
+                    wake?.pause()   // ekran kapalıyken "Nova" dinlemesin (pil)
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOn = true
+                    startLoop()
+                    scheduleResumeWake(500)
+                }
             }
         }
     }
@@ -164,6 +195,8 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         super.onCreate()
         CrashLog.install(this)
         isRunning = true
+        instance = this
+        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         density = resources.displayMetrics.density
         size = (100 * density).toInt()
@@ -219,15 +252,22 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         }
 
         try {
-            tts = TextToSpeech(this, this)
+            createTts(if (googleTtsInstalled()) "com.google.android.tts" else null)
         } catch (t: Throwable) {
             CrashLog.soft(this, t, "ses motoru")
         }
         chatterTimer = rand(90f, 200f)
 
         startLoop()
+        wake = WakeWord(this) { onWakeWord() }
+        handler.postDelayed(callWatcher, 2000)
+
         handler.postDelayed({
-            if (isRunning) say("Merhaba ${userName()}! Ben Nova 🦊 Benimle konuşmak için bana dokun.")
+            if (isRunning) {
+                val how = if (wakeOn()) "\"Nova\" diye seslen ya da bana dokun." else "Benimle konuşmak için bana dokun."
+                say("Merhaba ${userName()}! Ben Nova 🦊 $how")
+                if (!ttsReady) scheduleResumeWake(1500)
+            }
         }, 1800)
     }
 
@@ -238,6 +278,9 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
 
     override fun onDestroy() {
         isRunning = false
+        instance = null
+        try { wake?.destroy() } catch (_: Throwable) {}
+        wake = null
         stopLoop()
         handler.removeCallbacksAndMessages(null)
         sensorManager?.unregisterListener(this)
@@ -398,7 +441,7 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
     // Konuşma balonu + ses
     // =====================================================================
 
-    private fun say(text: String, speak: Boolean = voiceOn()) {
+    private fun say(text: String, speak: Boolean = voiceOn(), queue: Boolean = false) {
         bubble.text = text
         bubble.visibility = View.VISIBLE
         bubbleTimer = max(3f, text.length * 0.075f + 1.8f)
@@ -406,8 +449,15 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         if (speak && ttsReady) {
             try {
                 val clean = text.filter { it.isLetterOrDigit() || it.isWhitespace() || it in ".,!?'\"():-" }
-                tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "nova" + SystemClock.uptimeMillis())
-                spoke = true
+                if (clean.isNotBlank()) {
+                    wake?.pause()   // Nova kendi sesini "Nova" diye duymasın
+                    tts?.speak(
+                        clean,
+                        if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH,
+                        null, "nova" + SystemClock.uptimeMillis()
+                    )
+                    spoke = true
+                }
             } catch (t: Throwable) {
                 CrashLog.soft(this, t, "konuşma")
             }
@@ -415,6 +465,11 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         if (!spoke) {
             talkTimer = min(3f, text.length * 0.05f)
         }
+    }
+
+    /** Dışarıdan (uygulama ekranından) sesi denemek için */
+    fun testVoice() {
+        say("Merhaba ${userName()}, sesimi duyuyor musun? 🦊", speak = true)
     }
 
     private fun showListeningBubble(text: String) {
@@ -455,27 +510,127 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         }
     }
 
+    // ---------- Ses motoru (Google'ın Türkçe sesi tercih edilir) ----------
+
+    private fun createTts(engine: String?) {
+        ttsEngineTried = engine
+        tts = if (engine != null) TextToSpeech(this, this, engine) else TextToSpeech(this, this)
+    }
+
+    private fun googleTtsInstalled(): Boolean = try {
+        packageManager.getPackageInfo("com.google.android.tts", 0); true
+    } catch (_: Throwable) { false }
+
     override fun onInit(status: Int) {
         try { initTts(status) } catch (t: Throwable) { CrashLog.soft(this, t, "ses motoru açılış") }
     }
 
     private fun initTts(status: Int) {
-        if (status != TextToSpeech.SUCCESS) return
         val t = tts ?: return
-        val r = t.setLanguage(NovaBrain.TR)
-        ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
+        if (status == TextToSpeech.SUCCESS) {
+            val r = t.setLanguage(NovaBrain.TR)
+            ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
+        } else {
+            ttsReady = false
+        }
+        if (!ttsReady && ttsEngineTried != null) {
+            // Google sesi olmadı, telefonun varsayılan sesini dene
+            try { t.shutdown() } catch (_: Throwable) {}
+            createTts(null)
+            return
+        }
+        voiceStatus = when {
+            ttsReady -> "hazır"
+            status != TextToSpeech.SUCCESS -> "ses motoru açılmadı"
+            else -> "Türkçe ses paketi yok"
+        }
+        if (!ttsReady) return
         t.setPitch(1.4f)
         t.setSpeechRate(1.05f)
         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) { handler.post { fox.talking = true } }
-            override fun onDone(utteranceId: String?) { handler.post { fox.talking = false } }
+            override fun onDone(utteranceId: String?) { handler.post { afterSpeech() } }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { handler.post { fox.talking = false } }
+            override fun onError(utteranceId: String?) { handler.post { afterSpeech() } }
         })
     }
 
+    private fun afterSpeech() {
+        if (tts?.isSpeaking == true) return
+        fox.talking = false
+        if (listenAfterSpeech) {
+            listenAfterSpeech = false
+            startListening()
+        } else {
+            scheduleResumeWake()
+        }
+    }
+
     // =====================================================================
-    // Dinleme
+    // "Nova" uyanma sözcüğü
+    // =====================================================================
+
+    private fun wakeOn() = prefs.getBoolean(KEY_WAKE, true)
+
+    private fun inCall(): Boolean {
+        val m = audioManager?.mode ?: return false
+        return m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_IN_COMMUNICATION ||
+                m == AudioManager.MODE_RINGTONE
+    }
+
+    private fun canWake(): Boolean =
+        wakeOn() && screenOn && !listening && !inCall() && !(tts?.isSpeaking ?: false) &&
+                granted(Manifest.permission.RECORD_AUDIO) && fox.mood != Mood.TYPE
+
+    private val resumeWakeRunnable = Runnable { resumeWake() }
+
+    private fun scheduleResumeWake(delay: Long = 700) {
+        handler.removeCallbacks(resumeWakeRunnable)
+        handler.postDelayed(resumeWakeRunnable, delay)
+    }
+
+    private fun resumeWake() {
+        val w = wake ?: return
+        if (canWake()) {
+            if (!w.isActive) w.start()
+        } else {
+            if (w.isActive) w.pause()
+        }
+        wakeStatus = when {
+            !wakeOn() -> "kapalı"
+            w.failed -> "açılamadı"
+            w.isActive -> "dinliyor"
+            else -> "beklemede"
+        }
+    }
+
+    // Telefon görüşmesinde mikrofonu bırak, bitince geri al
+    private val callWatcher = object : Runnable {
+        override fun run() {
+            val c = inCall()
+            if (c != wasInCall) {
+                wasInCall = c
+                if (c) { wake?.pause(); if (listening) stopListening() } else scheduleResumeWake()
+            } else if (!c && wake?.isActive == false && canWake()) {
+                resumeWake()
+            }
+            handler.postDelayed(this, 2000)
+        }
+    }
+
+    private fun onWakeWord() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastWake < 2500 || listening) return
+        lastWake = now
+        wake?.pause()
+        if (fox.mood == Mood.SLEEP) setMood(Mood.IDLE, 2f)
+        showListeningBubble("Efendim? 👂")
+        // Mikrofon Vosk'tan Google'a geçsin diye kısa bir bekleme
+        handler.postDelayed({ startListening() }, 250)
+    }
+
+    // =====================================================================
+    // Dinleme (Google ses tanıma)
     // =====================================================================
 
     private val recognitionListener = object : RecognitionListener {
@@ -493,13 +648,20 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
 
         override fun onResults(results: Bundle?) {
             listening = false
-            val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-            if (t.isNullOrBlank()) {
+            val all = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.filter { it.isNotBlank() }.orEmpty()
+            if (all.isEmpty()) {
                 setMood(Mood.IDLE, rand(2f, 4f))
-                say("Seni duyamadım, bana tekrar dokunup söyler misin?")
+                say("Seni duyamadım, tekrar söyler misin?")
             } else {
-                handleSpeech(t)
+                try {
+                    handleSpeech(all)
+                } catch (t: Throwable) {
+                    CrashLog.soft(this@NovaService, t, "komut")
+                    say("Bir şeyler ters gitti, tekrar dener misin?")
+                }
             }
+            scheduleResumeWake(1200)
         }
 
         override fun onError(error: Int) {
@@ -507,10 +669,17 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
             cancelledByUs = false
             listening = false
             if (fox.mood == Mood.LISTEN) setMood(Mood.IDLE, rand(2f, 4f))
+            scheduleResumeWake(900)
             if (wasOurs) return
+            if (pendingChoices != null && (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                pendingChoices = null
+                say("Tamam, aramaktan vazgeçtim.")
+                return
+            }
             val msg = when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                    "Seni duyamadım, bana tekrar dokunup söyler misin?"
+                    "Seni duyamadım, tekrar söyler misin?"
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                     "Seni duymam için mikrofon izni lazım. Nova uygulamasından izin verir misin?"
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
@@ -531,6 +700,8 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
             say("Bu telefonda ses tanıma bulamadım 😔 Google uygulaması yüklü mü?")
             return
         }
+        handler.removeCallbacks(resumeWakeRunnable)
+        wake?.pause()
         tts?.stop()
         fox.talking = false
         talkTimer = 0f
@@ -543,13 +714,20 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+            // Rehberdeki isimleri daha iyi duysun (destekleyen telefonlarda)
+            if (Build.VERSION.SDK_INT >= 33 && granted(Manifest.permission.READ_CONTACTS)) {
+                try {
+                    val names = ArrayList(ContactMatcher.contacts(this@NovaService).map { it.name }.distinct().take(150))
+                    putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, names)
+                } catch (_: Throwable) {}
+            }
         }
         listening = true
         cancelledByUs = false
         if (fox.mood != Mood.AIR && fox.mood != Mood.HOP) setMood(Mood.LISTEN, 999f)
-        showListeningBubble("Dinliyorum... 👂")
+        showListeningBubble(if (pendingChoices != null) "Hangisi? 👂" else "Dinliyorum... 👂")
         try {
             recognizer?.startListening(i)
         } catch (_: Exception) {
@@ -565,15 +743,69 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         listening = false
         if (fox.mood == Mood.LISTEN) setMood(Mood.IDLE, rand(2f, 4f))
         hideBubble()
+        scheduleResumeWake()
     }
 
-    private fun handleSpeech(text: String) {
-        when (val c = NovaBrain.parse(text, userName())) {
-            is Command.Call -> doCall(c.name)
-            is Command.Write -> doWrite(c.text)
+    private fun handleSpeech(all: List<String>) {
+        val text = all.first()
+
+        // Önceki soruya cevap: "Ahmet Yılmaz mı, Ahmet Kaya mı?"
+        val choices = pendingChoices
+        if (choices != null) {
+            pendingChoices = null
+            val folded = all.map { ContactMatcher.fold(it) }
+            if (folded.any { it.contains("vazgec") || it == "hicbiri" || it.contains("iptal") }) {
+                say("Tamam, aramıyorum.")
+                return
+            }
+            var best: ContactMatcher.Contact? = null
+            var bestScore = 0f
+            for (c in choices) for (sp in all) {
+                val s = ContactMatcher.score(sp, c.name)
+                if (s > bestScore) { bestScore = s; best = c }
+            }
+            // "birinci / ilki", "ikinci" de olur
+            if (folded.any { it.contains("birinci") || it.contains("ilki") || it.contains("ilk") }) { best = choices[0]; bestScore = 1f }
+            if (choices.size > 1 && folded.any { it.contains("ikinci") || it.contains("sonraki") }) { best = choices[1]; bestScore = 1f }
+            val b = best
+            if (b != null && bestScore >= 0.6f) callContact(b) else say("Anlayamadım, tekrar \"…'ı ara\" diyebilirsin.")
+            return
+        }
+
+        val cmd = NovaBrain.parse(text, userName())
+        when (cmd) {
+            is Command.Call -> {
+                // Google'ın diğer duyduklarından da isim çıkar
+                val names = LinkedHashSet<String>()
+                names.add(cmd.name)
+                for (alt in all.drop(1)) {
+                    val c = NovaBrain.parse(alt, userName())
+                    if (c is Command.Call) names.add(c.name)
+                }
+                doCall(names.toList())
+            }
+            is Command.Write -> doWrite(cmd.text)
+            is Command.Note -> doNote(cmd.text)
+            is Command.NotifRead -> readNotifications()
+            is Command.NotifOn -> {
+                prefs.edit().putBoolean(KEY_NOTIF, true).apply()
+                setMood(Mood.HAPPY, 1.5f)
+                say("Tamam, gelen bildirimleri sana okuyacağım 🔔")
+            }
+            is Command.NotifOff -> {
+                prefs.edit().putBoolean(KEY_NOTIF, false).apply()
+                setMood(Mood.SIT, 4f)
+                say("Tamam, bildirimleri okumayı bıraktım 🔕")
+            }
+            is Command.Hush -> {
+                tts?.stop()
+                hideBubble()
+                setMood(Mood.SIT, 6f)
+                scheduleResumeWake()
+            }
             is Command.Chat -> {
-                say(c.reply)
-                when (c.action) {
+                say(cmd.reply)
+                when (cmd.action) {
                     ChatAction.SLEEP -> setMood(Mood.SLEEP, 25f)
                     ChatAction.DANCE -> { setMood(Mood.HAPPY, 2f); fox.heartTimer = 1.5f }
                     ChatAction.NONE -> setMood(Mood.IDLE, rand(3f, 5f))
@@ -586,21 +818,38 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
     // Arama
     // =====================================================================
 
-    private fun doCall(spoken: String) {
+    private fun doCall(spokenOptions: List<String>) {
         if (!granted(Manifest.permission.READ_CONTACTS)) {
             setMood(Mood.IDLE, 3f)
             say("Rehberine bakabilmem için izin lazım. Nova uygulamasından izinleri açar mısın?")
             return
         }
-        val match = findContact(spoken)
-        if (match == null) {
+        val matches = ContactMatcher.find(this, spokenOptions)
+        val first = matches.getOrNull(0)
+        if (first == null || first.score < 0.62f) {
             setMood(Mood.IDLE, 3f)
-            say("Rehberinde \"$spoken\" diye birini bulamadım 🤔")
+            say("Rehberinde \"${spokenOptions.first()}\" diye birini bulamadım 🤔 Bir daha söyler misin?")
             return
         }
+        val second = matches.getOrNull(1)
+        if (second != null && second.score >= 0.62f && first.score - second.score < 0.05f) {
+            // İki kişi çok yakın: sor
+            pendingChoices = listOf(first.contact, second.contact)
+            setMood(Mood.LISTEN, 999f)
+            listenAfterSpeech = ttsReady && voiceOn()
+            say("${first.contact.name} mı, ${second.contact.name} mı?")
+            if (!listenAfterSpeech) handler.postDelayed({ startListening() }, 1800)
+            return
+        }
+        callContact(first.contact)
+    }
+
+    private fun callContact(c: ContactMatcher.Contact) {
         setMood(Mood.WAVE, 2f)
-        say("${match.first} aranıyor... 📞")
-        handler.postDelayed({ placeCall(match.second) }, 1600)
+        say("Arıyorum: ${c.name} 📞", speak = true)
+        log("📞 Arandı: ${c.name}")
+        // Sesli söylemeyi bitirsin, sonra arasın
+        handler.postDelayed({ placeCall(c.number) }, if (ttsReady) 2200 else 1400)
     }
 
     private fun placeCall(number: String) {
@@ -613,48 +862,96 @@ class NovaService : Service(), SensorEventListener, TextToSpeech.OnInitListener 
         }
     }
 
-    private fun findContact(spoken: String): Pair<String, String>? {
-        val s = NovaBrain.norm(spoken)
-        if (s.isEmpty()) return null
-        var best: Pair<String, String>? = null
-        var bestScore = 0
-        try {
-            contentResolver.query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                arrayOf(
-                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                    ContactsContract.CommonDataKinds.Phone.NUMBER
-                ),
-                null, null, null
-            )?.use { c ->
-                val iN = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                val iP = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                if (iN < 0 || iP < 0) return@use
-                while (c.moveToNext()) {
-                    val dn = c.getString(iN) ?: continue
-                    val num = c.getString(iP) ?: continue
-                    val cn = NovaBrain.norm(dn)
-                    if (cn.isEmpty()) continue
-                    val first = cn.substringBefore(' ')
-                    // "ahmeti" -> "ahmet", "medine hanımı" -> "medine hanım" gibi ekleri tolere et
-                    val score = when {
-                        s == cn -> 1000 + cn.length
-                        s.startsWith(cn) && s.length - cn.length <= 4 -> 800 + cn.length
-                        s.length >= 3 && cn.startsWith(s) -> 600 + s.length
-                        first.length >= 3 && (s == first ||
-                                (s.startsWith(first) && s.length - first.length <= 4)) -> 400 + first.length
-                        else -> 0
-                    }
-                    if (score > bestScore) {
-                        bestScore = score
-                        best = dn to num
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            return null
+    // =====================================================================
+    // Notlar + Telegram kaydı
+    // =====================================================================
+
+    private fun log(text: String) {
+        if (!prefs.getBoolean(KEY_TG_LOG, true)) return
+        Telegram.send(this, text)
+    }
+
+    private fun doNote(text: String) {
+        setMood(Mood.HAPPY, 1.5f)
+        fox.heartTimer = 1.2f
+        if (!Telegram.isReady(this)) {
+            say("Notu aldım ama Telegram'ı henüz bağlamadık. Nova uygulamasından Telegram'ı ayarlarsan notları oraya atarım.")
+            return
         }
-        return best
+        Telegram.send(this, "📝 Not: $text") { ok, msg ->
+            if (ok) say("Not aldım ve Telegram'a attım ✅") else say("Telegram'a atamadım: $msg")
+        }
+    }
+
+    // =====================================================================
+    // Bildirimler
+    // =====================================================================
+
+    private fun quietNow(): Boolean {
+        if (!prefs.getBoolean(KEY_QUIET, true)) return false
+        val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        return h >= 23 || h < 7
+    }
+
+    private fun mutedApp(app: String, pkg: String): Boolean {
+        val list = prefs.getString(KEY_MUTED, "")?.split(',')?.map { it.trim().lowercase(NovaBrain.TR) }
+            ?.filter { it.isNotEmpty() }.orEmpty()
+        val a = app.lowercase(NovaBrain.TR)
+        return list.any { a.contains(it) || pkg.contains(it) }
+    }
+
+    private fun isMessaging(pkg: String) =
+        listOf("whatsapp", "telegram", "messag", "mms", "sms", "signal", "instagram", "bip").any { pkg.contains(it) }
+
+    private fun isMail(pkg: String) =
+        listOf("gm", "mail", "outlook", "email").any { pkg.contains(it) }
+
+    /** Bildirimi kısa, sesli okunabilir bir cümleye çevir */
+    private fun summarize(pkg: String, app: String, title: String, text: String): String {
+        var body = text.replace(Regex("https?://\\S+"), "").replace(Regex("\\s+"), " ").trim()
+        if (body.length > 140) {
+            val dot = body.indexOfAny(charArrayOf('.', '!', '?'), 40)
+            body = if (dot in 40..140) body.substring(0, dot + 1) else body.substring(0, 140).substringBeforeLast(' ') + "..."
+        }
+        return when {
+            isMessaging(pkg) && title.isNotBlank() -> "$app: $title yazdı: $body"
+            isMail(pkg) && title.isNotBlank() -> "$app'ta yeni mail, $title: $body"
+            title.isNotBlank() && body.isNotBlank() && !body.startsWith(title) -> "$app: $title. $body"
+            else -> "$app: ${body.ifBlank { title }}"
+        }
+    }
+
+    /** NovaNotificationListener buraya iletir */
+    fun onNotification(pkg: String, app: String, title: String, text: String) {
+        handler.post {
+            try {
+                if (mutedApp(app, pkg)) return@post
+                val summary = summarize(pkg, app, title, text)
+                lastNotifs.addFirst(summary)
+                while (lastNotifs.size > 15) lastNotifs.removeLast()
+                if (prefs.getBoolean(KEY_NOTIF_TG, false)) log("🔔 $summary")
+                if (!prefs.getBoolean(KEY_NOTIF, true)) return@post
+                if (listening || inCall() || fox.mood == Mood.TYPE) return@post
+                val speak = voiceOn() && !quietNow()
+                if (fox.mood != Mood.AIR && fox.mood != Mood.HOP && fox.mood != Mood.DRAG) setMood(Mood.WAVE, 2f)
+                say("🔔 $summary", speak = speak, queue = true)
+            } catch (t: Throwable) {
+                CrashLog.soft(this, t, "bildirim özetleme")
+            }
+        }
+    }
+
+    private fun readNotifications() {
+        if (!NovaNotificationListener.connected) {
+            say("Bildirimlerini görebilmem için \"Nova bildirim okuyucu\" iznini açman lazım. Nova uygulamasındaki 4. adıma bak 🔔")
+            return
+        }
+        if (lastNotifs.isEmpty()) {
+            say("Ben buradayken yeni bir bildirim gelmedi 🦊")
+            return
+        }
+        val items = lastNotifs.take(5)
+        say("Son ${items.size} bildirim: " + items.joinToString(" ... "), speak = true)
     }
 
     // =====================================================================

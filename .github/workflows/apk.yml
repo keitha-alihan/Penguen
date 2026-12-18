@@ -18,18 +18,37 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Türkçe uyanma modeli (Vosk)
+        run: |
+          curl -sSL -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-tr-0.3.zip
+          mkdir -p tmpmodel && unzip -q model.zip -d tmpmodel
+          mkdir -p app/src/main/assets
+          rm -rf app/src/main/assets/model-tr
+          mv tmpmodel/*/ app/src/main/assets/model-tr
+          echo "tr-0.3" > app/src/main/assets/model-tr/uuid
+          ls app/src/main/assets/model-tr
+
       - name: APK derle
         run: |
+          set -o pipefail
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon 2>&1 | tee build.log
           cp app/build/outputs/apk/debug/app-debug.apk Nova.apk
-      - uses: actions/upload-artifact@v4
+
+      - name: Hata kaydını yayınla
+        if: failure()
+        uses: softprops/action-gh-release@v2
         with:
-          name: Nova.apk
-          path: Nova.apk
+          tag_name: hata-${{ github.run_number }}
+          name: Derleme hatası ${{ github.run_number }}
+          prerelease: true
+          files: build.log
+
       - name: Telefondan indirilebilir sürüm yayınla
         uses: softprops/action-gh-release@v2
         with:
           tag_name: nova-${{ github.run_number }}
           name: Nova ${{ github.run_number }}
+          make_latest: true
           files: Nova.apk

@@ -11,6 +11,11 @@ sealed class Command {
     data class Call(val name: String) : Command()
     data class Write(val text: String) : Command()
     data class Chat(val reply: String, val action: ChatAction = ChatAction.NONE) : Command()
+    data class Note(val text: String) : Command()
+    object NotifRead : Command()
+    object NotifOn : Command()
+    object NotifOff : Command()
+    object Hush : Command()
 }
 
 enum class ChatAction { NONE, SLEEP, DANCE }
@@ -34,8 +39,34 @@ object NovaBrain {
         "yazabilir misin", "yazabilir mısın", "yazar mısın", "yazar misin", "yazsana", "yazın", "yaz"
     )
 
+    private val noteRegex = Regex("(?i)(^|\\s)(not al|not et|not tut|kaydet|not düş)(\\s|$|[:,])")
+
     fun parse(raw: String, userName: String): Command {
         val n = stripNova(norm(raw))
+
+        // --- Sus ---
+        if (n == "sus" || n == "sessiz ol" || n == "sus lütfen" || n == "tamam sus" || n == "kapa çeneni") return Command.Hush
+
+        // --- Not al ---
+        val nm = noteRegex.find(raw)
+        if (nm != null) {
+            val after = raw.substring(nm.range.last + 1).trim().trimStart(':', ',', '-', ' ')
+            val before = raw.substring(0, nm.range.first)
+            val text = cleanDictation(if (after.length >= 2) after else before)
+            if (text.isNotBlank()) return Command.Note(capitalize(text))
+        }
+
+        // --- Bildirimler ---
+        if (n.contains("bildirim")) {
+            return when {
+                n.contains("kapat") || n.contains("okuma") || n.contains("sustur") || n.contains("istemiyorum") -> Command.NotifOff
+                n.contains("aç") && !n.contains("oku") -> Command.NotifOn
+                else -> Command.NotifRead
+            }
+        }
+        if (n.contains("ne geldi") || n.contains("neler geldi") || n.contains("mesaj var mı") || n.contains("kim yazdı")) {
+            return Command.NotifRead
+        }
 
         // --- Yaz ---
         val lower = raw.lowercase(TR)
@@ -100,7 +131,7 @@ object NovaBrain {
                     "Temel tilkiye sormuş: Kurnaz mısın? Tilki: Söylersem kurnazlığım kalmaz ki!").random()
             )
             has("neler yapabilirsin", "ne yapabilirsin", "yardım") -> Command.Chat(
-                "Rehberindeki birini arayabilirim (\"Ahmet'i ara\"), açık mesaj kutusuna yazabilirim (\"şunu yaz: ...\") ve seninle sohbet edebilirim!"
+                "Birini arayabilirim (\"Ahmet'i ara\"), mesaj kutusuna yazabilirim (\"şunu yaz: ...\"), gelen bildirimleri okurum (\"ne geldi?\"), not alıp Telegram'a atarım (\"not al: ...\") ve sohbet ederim!"
             )
             else -> Command.Chat(
                 listOf("Bunu henüz anlamadım ama öğreniyorum! 🦊",

@@ -10,9 +10,12 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -26,13 +29,14 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var errorBox: LinearLayout
     private lateinit var errorText: TextView
+    private lateinit var tgStatus: TextView
     private val dp by lazy { resources.displayMetrics.density }
+    private val prefs by lazy { getSharedPreferences(NovaService.PREFS, MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
         val pad = (22 * dp).toInt()
-        val prefs = getSharedPreferences(NovaService.PREFS, MODE_PRIVATE)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -47,8 +51,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         })
         root.addView(TextView(this).apply {
-            text = "Ekranında yaşayan küçük tilki asistanın.\nBana dokun ve konuş: \"Ahmet'i ara\", \"şunu yaz: yarın geliyorum\", \"nasılsın?\""
-            textSize = 15f
+            text = "\"Nova\" diye seslen ya da ona dokun, sonra konuş:\n\"Annemi ara\" • \"Şunu yaz: yarın geliyorum\" • \"Ne geldi?\" • \"Not al: süt al\""
+            textSize = 14f
             setTextColor(Color.rgb(110, 90, 80))
             gravity = Gravity.CENTER
             setPadding(0, pad / 2, 0, pad / 2)
@@ -56,12 +60,12 @@ class MainActivity : Activity() {
 
         status = TextView(this).apply {
             textSize = 14f
-            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(60, 90, 60))
             setPadding(0, 0, 0, pad / 2)
         }
         root.addView(status)
 
-        // Hata kutusu (bir çökme olduysa görünür)
+        // ---- Hata kutusu ----
         errorText = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.rgb(170, 30, 30))
@@ -73,7 +77,7 @@ class MainActivity : Activity() {
         errorBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(TextView(this@MainActivity).apply {
-                text = "⚠️ Nova'da bir hata oldu. Bu kırmızı yazının ekran görüntüsünü at ya da kopyalayıp gönder:"
+                text = "⚠️ Nova'da bir hata oldu. Kopyalayıp gönderirsen düzeltirim:"
                 textSize = 14f
                 setTextColor(Color.rgb(170, 30, 30))
             })
@@ -81,39 +85,25 @@ class MainActivity : Activity() {
             addView(button("Hatayı kopyala") {
                 val cm = getSystemService(ClipboardManager::class.java)
                 cm.setPrimaryClip(ClipData.newPlainText("Nova hata", CrashLog.read(this@MainActivity)))
-                Toast.makeText(this@MainActivity, "Kopyalandı, sohbete yapıştırabilirsin", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Kopyalandı", Toast.LENGTH_SHORT).show()
             })
             addView(button("Hatayı temizle") { CrashLog.clear(this@MainActivity); updateStatus() })
-            visibility = android.view.View.GONE
+            visibility = View.GONE
         }
         root.addView(errorBox)
 
-        root.addView(label("Sana nasıl hitap etsin?"))
-        root.addView(EditText(this).apply {
-            setText(prefs.getString(NovaService.KEY_NAME, "Alihan"))
-            isSingleLine = true
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    prefs.edit().putString(NovaService.KEY_NAME, s?.toString()?.trim() ?: "").apply()
-                }
-            })
+        // ---- Nova ----
+        root.addView(label("Nova"))
+        root.addView(button("🦊 Nova'yı çağır") { startNova() })
+        root.addView(button("🔊 Sesi dene") {
+            val s = NovaService.instance
+            if (s == null) toast("Önce Nova'yı çağır") else s.testVoice()
+        })
+        root.addView(button("Nova'yı yuvasına gönder (kapat)") {
+            stopService(Intent(this, NovaService::class.java))
         })
 
-        root.addView(CheckBox(this).apply {
-            text = "Sesli konuşsun 🔊"
-            textSize = 16f
-            isChecked = prefs.getBoolean(NovaService.KEY_VOICE, true)
-            setOnCheckedChangeListener { _, v -> prefs.edit().putBoolean(NovaService.KEY_VOICE, v).apply() }
-        })
-        root.addView(CheckBox(this).apply {
-            text = "Ara sıra kendiliğinden konuşsun 💬"
-            textSize = 16f
-            isChecked = prefs.getBoolean(NovaService.KEY_CHATTER, true)
-            setOnCheckedChangeListener { _, v -> prefs.edit().putBoolean(NovaService.KEY_CHATTER, v).apply() }
-        })
-
+        // ---- Kurulum ----
         root.addView(label("Kurulum"))
         root.addView(button("1) Ekranın üstünde gösterme izni") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -127,29 +117,79 @@ class MainActivity : Activity() {
                 ), 7
             )
         })
-        root.addView(button("3) Klavyeye yazma yardımcısını aç") {
-            Toast.makeText(
-                this,
-                "Listeden \"Nova klavye yardımcısı\"nı bulup aç. Gri/kısıtlı görünüyorsa aşağıdaki nota bak.",
-                Toast.LENGTH_LONG
-            ).show()
+        root.addView(button("3) Klavyeye yazma yardımcısı") {
+            toast("Listeden \"Nova klavye yardımcısı\"nı aç")
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
-        root.addView(TextView(this).apply {
-            text = "Not: 3. adımda ayar gri ve \"kısıtlı ayar\" diyorsa: Ayarlar → Uygulamalar → Nova → sağ üstteki ⋮ → \"Kısıtlı ayarlara izin ver\". Sonra 3. adımı tekrar dene. Nova mesajlarını okumaz ve göndermez; sadece söylediğini yazar, gönder tuşuna sen basarsın."
-            textSize = 13f
-            setTextColor(Color.rgb(130, 110, 100))
-            setPadding(0, (8 * dp).toInt(), 0, 0)
+        root.addView(button("4) Bildirim okuma izni") {
+            toast("Listeden \"Nova\"yı bulup aç")
+            try {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            } catch (_: Throwable) {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
         })
-        root.addView(button("Uygulama ayarlarını aç (kısıtlı ayar için)") {
+        root.addView(note("3. veya 4. adımda ayar gri/kısıtlı görünürse: aşağıdaki düğme → sağ üst ⋮ → \"Kısıtlanmış ayarlara izin ver\"."))
+        root.addView(button("Uygulama ayarlarını aç") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         })
-
-        root.addView(label("Nova"))
-        root.addView(button("🦊 Nova'yı çağır") { startNova() })
-        root.addView(button("Nova'yı yuvasına gönder (kapat)") {
-            stopService(Intent(this, NovaService::class.java))
+        root.addView(button("Türkçe ses paketini kur (ses çıkmıyorsa)") {
+            try {
+                startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+            } catch (_: Throwable) {
+                toast("Ayarlar → Genel yönetim → Metin okuma → Türkçe")
+            }
         })
+
+        // ---- Ayarlar ----
+        root.addView(label("Ayarlar"))
+        root.addView(small("Sana nasıl hitap etsin?"))
+        root.addView(textField(NovaService.KEY_NAME, "Alihan", "Adın"))
+        root.addView(check("Sesli konuşsun 🔊", NovaService.KEY_VOICE, true))
+        root.addView(check("\"Nova\" diye seslenince uyansın 👂", NovaService.KEY_WAKE, true) {
+            if (NovaService.isRunning) startNova()
+        })
+        root.addView(note("Ekran açıkken mikrofon dinlemede kalır (üstte yeşil nokta görünür). Ekran kapanınca dinlemez, pil harcamaz."))
+        root.addView(check("Ara sıra kendiliğinden konuşsun 💬", NovaService.KEY_CHATTER, true))
+        root.addView(check("Gelen bildirimleri sesli oku 🔔", NovaService.KEY_NOTIF, true))
+        root.addView(check("Gece 23:00–07:00 arası bildirimleri sessiz göster 🌙", NovaService.KEY_QUIET, true))
+        root.addView(small("Okunmasın (uygulama adları, virgülle): ör. Instagram, Trendyol"))
+        root.addView(textField(NovaService.KEY_MUTED, "", "Örn: Instagram, Gmail"))
+
+        // ---- Telegram ----
+        root.addView(label("Telegram kanalı (notlar ve kayıtlar)"))
+        root.addView(note(
+            "1) Telegram'da @BotFather'a /newbot yaz, botuna bir ad ver, sana verdiği anahtarı (token) aşağıya yapıştır.\n" +
+                    "2) Bir kanal oluştur, botu kanala yönetici olarak ekle ve kanala herhangi bir mesaj at.\n" +
+                    "3) \"Kanalı bul\"a bas, sonra \"Deneme mesajı gönder\"."
+        ))
+        root.addView(textField(Telegram.KEY_TOKEN, "", "Bot anahtarı (123456:ABC...)", secret = true))
+        tgStatus = small("")
+        root.addView(tgStatus)
+        root.addView(button("Kanalı bul") {
+            val token = prefs.getString(Telegram.KEY_TOKEN, "")?.trim().orEmpty()
+            if (token.isEmpty()) {
+                toast("Önce bot anahtarını yapıştır")
+            } else {
+                tgStatus.text = "Aranıyor..."
+                Telegram.detectChat(this, token) { id, info ->
+                    if (id != null) {
+                        prefs.edit().putString(Telegram.KEY_CHAT, id).putString(Telegram.KEY_CHAT_TITLE, info).apply()
+                        toast("Bulundu: $info")
+                    } else {
+                        toast(info)
+                    }
+                    updateStatus()
+                }
+            }
+        })
+        root.addView(button("Deneme mesajı gönder") {
+            Telegram.send(this, "🦊 Nova bağlandı! Notlarını ve kayıtlarını buraya atacağım.") { ok, msg ->
+                toast(if (ok) "Gönderildi ✅" else "Olmadı: $msg")
+            }
+        })
+        root.addView(check("Yaptıklarımı kaydet (aramalar, notlar)", NovaService.KEY_TG_LOG, true))
+        root.addView(check("Bildirim özetlerini de kanala at", NovaService.KEY_NOTIF_TG, false))
 
         setContentView(ScrollView(this).apply { addView(root) })
     }
@@ -162,15 +202,32 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         updateStatus()
-        // Mikrofon izni yeni verildiyse servisi tazele
         if (NovaService.isRunning) startNova()
     }
 
+    // ---------- yardımcılar ----------
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
     private fun label(t: String) = TextView(this).apply {
         text = t
-        textSize = 17f
+        textSize = 18f
         setTextColor(Color.rgb(90, 58, 42))
-        setPadding(0, (20 * dp).toInt(), 0, (4 * dp).toInt())
+        setPadding(0, (22 * dp).toInt(), 0, (4 * dp).toInt())
+    }
+
+    private fun small(t: String) = TextView(this).apply {
+        text = t
+        textSize = 14f
+        setTextColor(Color.rgb(90, 70, 60))
+        setPadding(0, (8 * dp).toInt(), 0, 0)
+    }
+
+    private fun note(t: String) = TextView(this).apply {
+        text = t
+        textSize = 12.5f
+        setTextColor(Color.rgb(130, 110, 100))
+        setPadding(0, (6 * dp).toInt(), 0, (2 * dp).toInt())
     }
 
     private fun button(t: String, onClick: () -> Unit) = Button(this).apply {
@@ -179,7 +236,7 @@ class MainActivity : Activity() {
         textSize = 15f
         setOnClickListener {
             onClick()
-            postDelayed({ updateStatus() }, 400)
+            postDelayed({ updateStatus() }, 500)
         }
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -187,16 +244,45 @@ class MainActivity : Activity() {
         ).apply { topMargin = (8 * dp).toInt() }
     }
 
+    private fun check(t: String, key: String, def: Boolean, after: (() -> Unit)? = null) = CheckBox(this).apply {
+        text = t
+        textSize = 15f
+        isChecked = prefs.getBoolean(key, def)
+        setOnCheckedChangeListener { _, v ->
+            prefs.edit().putBoolean(key, v).apply()
+            after?.invoke()
+        }
+    }
+
+    private fun textField(key: String, def: String, hintText: String, secret: Boolean = false) = EditText(this).apply {
+        setText(prefs.getString(key, def))
+        hint = hintText
+        isSingleLine = true
+        if (secret) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                prefs.edit().putString(key, s?.toString()?.trim() ?: "").apply()
+            }
+        })
+    }
+
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun a11yOn(): Boolean {
         val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
-        return enabled.contains(packageName + "/")
+        return enabled.contains("$packageName/")
+    }
+
+    private fun notifOn(): Boolean {
+        val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
+        return enabled.contains("$packageName/")
     }
 
     private fun startNova() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Önce 1. adımdaki izni ver 🙂", Toast.LENGTH_LONG).show()
+            toast("Önce 1. adımdaki izni ver 🙂")
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
@@ -204,15 +290,25 @@ class MainActivity : Activity() {
     }
 
     private fun updateStatus() {
-        fun mark(ok: Boolean) = if (ok) "✅" else "⬜"
+        fun m(ok: Boolean) = if (ok) "✅" else "⬜"
         val overlay = Settings.canDrawOverlays(this)
         val perms = has(Manifest.permission.RECORD_AUDIO) && has(Manifest.permission.READ_CONTACTS) &&
                 has(Manifest.permission.CALL_PHONE)
-        status.text = "${mark(overlay)} Ekran izni   ${mark(perms)} Mikrofon/rehber   ${mark(a11yOn())} Yazma\n" +
-                if (NovaService.isRunning) "Nova ekranında 🦊" else "Nova yuvasında"
-        status.setTextColor(Color.rgb(70, 110, 70))
+        val running = NovaService.isRunning
+        status.text = buildString {
+            append("${m(overlay)} Ekran   ${m(perms)} Mikrofon/rehber   ${m(a11yOn())} Yazma   ${m(notifOn())} Bildirim\n")
+            append(if (running) "🦊 Nova ekranında" else "Nova yuvasında")
+            if (running) {
+                append("\nSes: ${NovaService.voiceStatus}   •   \"Nova\" dinleme: ${NovaService.wakeStatus}")
+            }
+        }
+        if (::tgStatus.isInitialized) {
+            val title = prefs.getString(Telegram.KEY_CHAT_TITLE, "").orEmpty()
+            tgStatus.text = if (Telegram.isReady(this)) "Bağlı kanal: ${title.ifBlank { prefs.getString(Telegram.KEY_CHAT, "").orEmpty() }} ✅"
+            else "Telegram henüz bağlı değil"
+        }
         val err = CrashLog.read(this)
         errorText.text = err
-        errorBox.visibility = if (err.isBlank()) android.view.View.GONE else android.view.View.VISIBLE
+        errorBox.visibility = if (err.isBlank()) View.GONE else View.VISIBLE
     }
 }
